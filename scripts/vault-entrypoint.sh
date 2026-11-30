@@ -34,6 +34,8 @@ API_ADDR="${VAULT_API_ADDR:-http://vault:8200}"
 # time, so it can be kept alive indefinitely — see the renewal loop below.
 TOKEN_PERIOD="${VAULT_TOKEN_PERIOD:-768h}"
 RENEW_INTERVAL="${VAULT_RENEW_INTERVAL:-43200}" # 12h, comfortably inside the period
+ADMIN_TOKEN_FILE="${VAULT_ADMIN_TOKEN_FILE:-/vault/init/admin.token}"
+
 # Space-separated product names that get their own narrower token (e.g.
 # "olympus"). Empty = the mount-wide token only. Each name needs a matching
 # policy of the same name to exist — step 6 writes it.
@@ -105,7 +107,19 @@ INIT_JSON="$(tr -d ' \n\t' < "$INIT_FILE")"
 UNSEAL_KEY="$(printf '%s' "$INIT_JSON" | sed -n 's/.*"unseal_keys_b64":\["\([^"]*\)".*/\1/p')"
 ROOT_TOKEN="$(printf '%s' "$INIT_JSON" | sed -n 's/.*"root_token":"\([^"]*\)".*/\1/p')"
 [ -n "$UNSEAL_KEY" ] || die "could not read the unseal key from $INIT_FILE"
-[ -n "$ROOT_TOKEN" ] || die "could not read the root token from $INIT_FILE"
+
+# The root token is no longer required. It used to live in $INIT_FILE for this
+# script to mint tokens and write policies; products now log in through their own
+# AppRole (docs/vault-approle.md), so a live root token is a liability with no
+# remaining job. A root_token in $INIT_FILE (what a brand-new init writes) or a
+# token in $ADMIN_TOKEN_FILE is still honoured for a change window.
+ADMIN_TOKEN="$ROOT_TOKEN"
+if [ -z "$ADMIN_TOKEN" ] && [ -s "$ADMIN_TOKEN_FILE" ]; then
+  ADMIN_TOKEN="$(cat "$ADMIN_TOKEN_FILE")"
+fi
+if [ -z "$ADMIN_TOKEN" ]; then
+  log "no admin token: unsealing and renewing only, provisioning steps are skipped"
+fi
 
 # ── 2. Unseal ───────────────────────────────────────────────────────────────
 if is_sealed; then
@@ -113,7 +127,12 @@ if is_sealed; then
   vault operator unseal "$UNSEAL_KEY" >/dev/null
 fi
 
-export VAULT_TOKEN="$ROOT_TOKEN"
+export VAULT_TOKEN="$ADMIN_TOKEN"
+# Should the store ever be missing its mount, a policy or a service token, this
+# block is what recreates it — and it needs an admin token to do so. On an
+# existing store every step inside is a no-op, which is why an ordinary restart
+# no longer needs one.
+if [ -n "$ADMIN_TOKEN" ]; then
 
 # ── 3. KV v2 at the configured prefix ───────────────────────────────────────
 if ! vault secrets list -format=json | grep -q "\"${PREFIX}/\":"; then
@@ -137,15 +156,19 @@ EOF
 # Same operations as the mount-wide policy, narrowed to the product's own path,
 # so a leaked copy of its token cannot touch a sibling's secrets. Still no
 # `list` on the mount root: that would disclose every sibling key's name.
+# `patch` is KV v2's partial write. Without it a writer has to read the whole
+# secret, change one name and write all of it back — which silently drops a
+# name another writer added in between, or fails outright when the writer holds
+# a narrower grant than `create`+`update` on the object as a whole.
 for product in $PRODUCT_TOKENS; do
   vault policy write "$product" - >/dev/null <<EOF
 # Cerulean — ${product}'s own secrets, not the ${PREFIX}/ mount at large.
 # KV v2 addresses data and metadata under separate paths.
 path "${PREFIX}/data/${product}" {
-  capabilities = ["create", "read", "update", "delete", "list"]
+  capabilities = ["create", "read", "update", "patch", "delete", "list"]
 }
 path "${PREFIX}/data/${product}/*" {
-  capabilities = ["create", "read", "update", "delete", "list"]
+  capabilities = ["create", "read", "update", "patch", "delete", "list"]
 }
 path "${PREFIX}/metadata/${product}" {
   capabilities = ["read", "list"]
@@ -198,15 +221,22 @@ EOF
   # these two writes go over the HTTP API instead of `vault write`.
   oidc_write() {
     wget -q -O /dev/null \
-      --header="X-Vault-Token: $ROOT_TOKEN" \
+      --header="X-Vault-Token: $ADMIN_TOKEN" \
       --header="Content-Type: application/json" \
       --post-data="$2" "http://127.0.0.1:8200/v1$1"
   }
   oidc_write /auth/oidc/config \
     "{\"oidc_discovery_url\":\"$OIDC_DISCOVERY_URL\",\"oidc_client_id\":\"$OIDC_CLIENT_ID\",\"oidc_client_secret\":\"$VAULT_OIDC_CLIENT_SECRET\",\"default_role\":\"operator\",\"oidc_scopes\":[\"openid\",\"profile\",\"email\",\"groups\"]}" \
     || log "WARNING: could not write the OIDC config — the UI stays token-only"
+  # The UI answers over http as well as https (the estate proxy serves both), and Vault
+  # compares the browser's origin verbatim: a login started at http://… was refused with
+  # "Missing auth_url. Please check that allowed_redirect_uris for the role include this
+  # mount path" and Vault logged `unauthorized redirect_uri: redirect_uri=http://…`.
+  # Derived from OIDC_REDIRECT so changing the public name keeps both forms.
+  OIDC_REDIRECT_HTTP="$(printf '%s' "$OIDC_REDIRECT" | sed -e 's|^https://|http://|')"
+
   oidc_write /auth/oidc/role/operator \
-    "{\"bound_audiences\":[\"$OIDC_CLIENT_ID\"],\"allowed_redirect_uris\":[\"$OIDC_REDIRECT\",\"http://localhost:8250/oidc/callback\"],\"user_claim\":\"email\",\"groups_claim\":\"groups\",\"oidc_scopes\":[\"openid\",\"profile\",\"email\",\"groups\"],\"bound_claims_type\":\"string\",\"bound_claims\":{\"groups\":\"$OIDC_GROUP\"},\"token_policies\":[\"cerulean-read\"],\"token_ttl\":\"1h\",\"token_max_ttl\":\"8h\"}" \
+    "{\"bound_audiences\":[\"$OIDC_CLIENT_ID\"],\"allowed_redirect_uris\":[\"$OIDC_REDIRECT\",\"$OIDC_REDIRECT_HTTP\",\"http://localhost:8250/oidc/callback\"],\"user_claim\":\"email\",\"groups_claim\":\"groups\",\"oidc_scopes\":[\"openid\",\"profile\",\"email\",\"groups\"],\"bound_claims_type\":\"string\",\"bound_claims\":{\"groups\":\"$OIDC_GROUP\"},\"token_policies\":[\"cerulean-read\"],\"token_ttl\":\"1h\",\"token_max_ttl\":\"8h\"}" \
     || log "WARNING: could not write the OIDC role"
 fi
 
@@ -246,7 +276,9 @@ for product in $PRODUCT_TOKENS; do
   provision_token "$product" "$TOKEN_DIR/$product.token"
 done
 
-log "ready — KV v2 at ${PREFIX}/, token policies: $POLICY${PRODUCT_TOKENS:+ + $PRODUCT_TOKENS} (root token stays in $INIT_FILE)"
+fi
+
+log "ready — KV v2 at ${PREFIX}/, token policies: $POLICY${PRODUCT_TOKENS:+ + $PRODUCT_TOKENS}"
 
 # Keep the app's token alive. The Vault process must be up for the app to use it
 # at all, so renewing here guarantees the token outlives any app uptime.
@@ -257,7 +289,7 @@ while :; do
       log "WARNING: no token at $file to renew — was it never minted?"
       continue
     fi
-    if VAULT_TOKEN="$ROOT_TOKEN" vault token renew "$(cat "$file")" >/dev/null 2>&1; then
+    if VAULT_TOKEN="$(cat "$file")" vault token renew >/dev/null 2>&1; then
       log "renewed the scoped token at $file (period $TOKEN_PERIOD)"
     else
       log "WARNING: could not renew the token at $file — check that file"
