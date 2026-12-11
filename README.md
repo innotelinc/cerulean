@@ -147,6 +147,7 @@ docker compose --profile npm up -d                           # bundled NPM Edge 
 | [Device enrollment & mTLS](docs/device-enrollment.md) | Internal CA, CSR + SCEP/MDM enrollment, nginx auto-allow, Authentik passkeys |
 | [DNS NOTIFY on a one-server estate](docs/dns-notify.md) | The `notify failed` false alarm, the reconcile tool, and the deploy preflight that fails a start |
 | [Certificates](docs/certificates.md) | How issuance reaches the edge, the audit and cleanup of duplicates, and the three names that cannot be issued until their delegation changes |
+| [NPM provisioning](docs/npm-provisioning.md) | Why the NPM API answers 403 Permission Denied, the faults behind it, and how to get a token |
 | [First-time setup](#first-time-setup) | Technitium, server identity, nginx proxy manager, the proxy-host map |
 | [Using Cerulean](#using-cerulean) | Domains, certificates, DHCP, blocking, discovery, PKI — day to day |
 | [REST API](#rest-api) | Every endpoint, with examples |
