@@ -143,20 +143,50 @@ class NpmClient {
     return this.token;
   }
 
+  /** Forget the cached token, so the next call logs in again. */
+  private dropToken(): void {
+    this.token = null;
+    this.tokenExpires = 0;
+  }
+
+  /**
+   * Send an authorised call, and log in once more when NPM answers 401 or 403.
+   *
+   * NPM answers 403 "Permission Denied" when a request carries no token, when
+   * the token has no `user` scope, or when the password grant is refused. A
+   * cached token that reaches one of these states fails every call the same way
+   * until the service restarts, and the reply names no cause. A fresh login
+   * costs one request and clears the stale token.
+   */
+  private async authorized(
+    path: string,
+    init: () => RequestInit,
+  ): Promise<Response> {
+    const send = async (): Promise<Response> => {
+      const token = await this.getToken();
+      const options = init();
+      const headers = new Headers(options.headers);
+      headers.set("Authorization", `Bearer ${token}`);
+      return fetch(`${this.baseUrl}/api${path}`, { ...options, headers });
+    };
+    let res = await send();
+    if (res.status === 401 || res.status === 403) {
+      this.dropToken();
+      res = await send();
+    }
+    return res;
+  }
+
   private async request<T>(
     method: string,
     path: string,
     body?: unknown,
   ): Promise<T> {
-    const token = await this.getToken();
-    const res = await fetch(`${this.baseUrl}/api${path}`, {
+    const res = await this.authorized(path, () => ({
       method,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
+      headers: { "Content-Type": "application/json" },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    }));
     return this.parseResponse<T>(res, method, path);
   }
 
@@ -198,16 +228,14 @@ class NpmClient {
     certificate: string,
     key: string,
   ): Promise<void> {
-    const token = await this.getToken();
-    const form = new FormData();
-    form.append("certificate", new Blob([certificate]), "certificate.pem");
-    form.append("certificate_key", new Blob([key]), "privkey.pem");
-    const res = await fetch(
-      `${this.baseUrl}/api/nginx/certificates/${id}/upload`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: form,
+    // The form is built per attempt: a retry after a fresh login resends it.
+    const res = await this.authorized(
+      `/nginx/certificates/${id}/upload`,
+      () => {
+        const form = new FormData();
+        form.append("certificate", new Blob([certificate]), "certificate.pem");
+        form.append("certificate_key", new Blob([key]), "privkey.pem");
+        return { method: "POST", body: form };
       },
     );
     await this.parseResponse<void>(res, "POST", `/nginx/certificates/${id}/upload`);
