@@ -12,7 +12,7 @@ PostgreSQL + Redis):
 
 ```bash
 # First: set AUTHENTIK_SECRET_KEY and AUTHENTIK_POSTGRESQL_PASSWORD in .env
-docker compose --profile authentik up -d
+./scripts/authentik-up.sh
 ```
 
 The web UI is at `http://<host>:9000` (HTTPS on 9443). With nginx proxy

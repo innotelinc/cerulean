@@ -111,7 +111,7 @@ routes through Cerulean.
 Auth & trust compose profiles (each opt-in):
 
 ```bash
-docker compose --profile authentik up -d                     # Authentik SSO — one login for every platform
+./scripts/authentik-up.sh                                     # Authentik SSO — one login for every platform
 docker compose --profile vault up -d                         # durable HashiCorp Vault (file-backed, scoped token)
 # DNS/DHCP/blocking plane:
 docker compose --profile technitium up -d                    # Technitium DNS + DHCP + ad-blocking (recommended)
@@ -397,7 +397,7 @@ data/            runtime data (SQLite DB, gitignored) — incl. data/technitium
 Cerulean ships Authentik as an optional compose profile:
 
 ```bash
-docker compose --profile authentik up -d
+./scripts/authentik-up.sh
 ./scripts/setup.sh --with-authentik   # generates client secret + provisions the provider
 ```
 
