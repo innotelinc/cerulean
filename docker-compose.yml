@@ -194,6 +194,20 @@ services:
     # SSO_SESSION_REDIS_URL instead of a project-local service name.
 
   # ── Authentik (OPT-IN: docker compose --profile authentik up -d) ────────
+  # Runs first in the authentik profile and names the template to copy when the
+  # secret is absent, a leftover directory, or still the template. Compose shows
+  # only `service "secrets-check" didn't complete successfully`; the message is
+  # in `docker compose logs secrets-check`. authentik-server never starts.
+  secrets-check:
+    image: docker.io/library/alpine:3.20
+    container_name: cerulean-secrets-check
+    profiles: ["authentik"]
+    restart: "no"
+    entrypoint: ["/bin/sh", "/check.sh"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts/check-authentik-secret.sh:/check.sh:ro
+
   authentik-server:
     init: true
     # 1.5g since 2026-11-18: at 1g the provider sat at 674 MiB (66%) and every sign-in in
@@ -239,8 +253,21 @@ services:
     volumes:
       - ./data/authentik/media:/media
       - ./data/authentik/custom-templates:/templates
-      - ./secrets/authentik-email.yml:/etc/authentik/config.yml:ro
+      # Not `- ./secrets/...:/etc/...:ro`: a short bind mount creates a directory
+      # when the source is missing, and authentik then reads a directory as its
+      # config. `create_host_path: false` makes Docker refuse instead, so the
+      # profile stops on "bind source path does not exist" and never starts.
+      # Make the file from the template first:
+      #   cp secrets/authentik-email.yml.example secrets/authentik-email.yml
+      - type: bind
+        source: ./secrets/authentik-email.yml
+        target: /etc/authentik/config.yml
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
+      secrets-check:
+        condition: service_completed_successfully
       authentik-postgres:
         condition: service_healthy
       authentik-redis:
