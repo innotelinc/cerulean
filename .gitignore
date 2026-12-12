@@ -31,3 +31,8 @@ npm-debug.log*
 
 # Release artifacts (built by CI, regenerated per release)
 artifacts/
+
+# Secret files that docker compose mounts read-only into a container.
+# The real file stays on the host; commit only the *.example template.
+secrets/*
+!secrets/*.example
