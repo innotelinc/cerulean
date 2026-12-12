@@ -61,6 +61,9 @@ import { applyMtlsConfig, npm } from "../src/services/npm";
 
 // ── Stubbed NPM API ─────────────────────────────────────────────────────────
 let mockHosts: Record<string, unknown>[] = [];
+
+/** Force one route to answer 401/403 a set number of times (retry tests). */
+let failPlan: { path: string; status: number; times: number } | null = null;
 let mockCerts: Record<string, unknown>[] = [];
 const requests: { method: string; path: string; body?: unknown }[] = [];
 
@@ -90,6 +93,13 @@ function installMockFetch() {
 
     if (path === "/api/tokens") {
       return jsonResponse({ token: "test-token", expires: "2099-01-01" });
+    }
+    if (failPlan && path === failPlan.path && failPlan.times > 0) {
+      failPlan.times -= 1;
+      return jsonResponse(
+        { error: { message: "Permission Denied" } },
+        failPlan.status,
+      );
     }
     if (path === "/api/nginx/proxy-hosts" && method === "GET") {
       return jsonResponse(mockHosts);
@@ -421,5 +431,58 @@ describe("npm.deleteProxyHost", () => {
     installMockFetch();
 
     await expect(npm.deleteProxyHost(42)).rejects.toThrow(/HTTP 404/);
+  });
+});
+
+describe("npm re-login on 401 and 403", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    mockHosts = [];
+    requests.length = 0;
+    failPlan = null;
+  });
+
+  it("logs in again after a 403, then repeats the call once", async () => {
+    installMockFetch();
+    mockHosts = [makeHost({ id: 5 })];
+    // Warm the cached token first, so the counts below are exact.
+    await npm.listProxyHosts();
+    requests.length = 0;
+
+    failPlan = { path: "/api/nginx/proxy-hosts", status: 403, times: 1 };
+    const hosts = await npm.listProxyHosts();
+
+    // The caller got the hosts: the 403 never reached it.
+    expect(hosts).toEqual(mockHosts);
+    expect(callCount("/api/tokens", "POST")).toBe(1);
+    expect(exactCount("/api/nginx/proxy-hosts", "GET")).toBe(2);
+  });
+
+  it("logs in again after a 401 as well", async () => {
+    installMockFetch();
+    mockHosts = [makeHost({ id: 6 })];
+    await npm.listProxyHosts();
+    requests.length = 0;
+
+    failPlan = { path: "/api/nginx/proxy-hosts", status: 401, times: 1 };
+    const hosts = await npm.listProxyHosts();
+
+    expect(hosts).toEqual(mockHosts);
+    expect(callCount("/api/tokens", "POST")).toBe(1);
+    expect(exactCount("/api/nginx/proxy-hosts", "GET")).toBe(2);
+  });
+
+  it("gives up after one retry when the refusal does not clear", async () => {
+    installMockFetch();
+    mockHosts = [makeHost({ id: 8 })];
+    await npm.listProxyHosts();
+    requests.length = 0;
+
+    failPlan = { path: "/api/nginx/proxy-hosts", status: 403, times: 99 };
+    await expect(npm.listProxyHosts()).rejects.toThrow(/HTTP 403/);
+
+    // One fresh login and exactly two attempts: the retry never loops.
+    expect(callCount("/api/tokens", "POST")).toBe(1);
+    expect(exactCount("/api/nginx/proxy-hosts", "GET")).toBe(2);
   });
 });
