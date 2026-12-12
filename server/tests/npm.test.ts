@@ -28,8 +28,7 @@ function defaultCert(): MockCertRow {
     status: "issued",
     error: null,
     domains_json: JSON.stringify(["cerulean.innotel.us"]),
-    certificate:
-      "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----",
+    certificate: "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----",
     key: "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----",
     expires_at: "2030-01-01T00:00:00.000Z",
     issued_at: "2026-01-01T00:00:00.000Z",
@@ -114,7 +113,10 @@ function installMockFetch() {
     }
     // Current NPM materializes custom-cert PEMs only via the multipart
     // /upload route; the JSON create alone leaves the cert without files.
-    if (/^\/api\/nginx\/certificates\/\d+\/upload$/.test(path) && method === "POST") {
+    if (
+      /^\/api\/nginx\/certificates\/\d+\/upload$/.test(path) &&
+      method === "POST"
+    ) {
       return jsonResponse({ certificate: true, certificate_key: true });
     }
     // Older NPM builds accept PUT /nginx/certificates/:id (falls back only
@@ -158,8 +160,9 @@ function makeHost(overrides: Record<string, unknown> = {}) {
 }
 
 function callCount(pathPrefix: string, method: string): number {
-  return requests.filter((r) => r.path.startsWith(pathPrefix) && r.method === method)
-    .length;
+  return requests.filter(
+    (r) => r.path.startsWith(pathPrefix) && r.method === method,
+  ).length;
 }
 
 /** Count requests whose path equals `path` exactly (e.g. the JSON create). */
@@ -372,7 +375,9 @@ describe("device mTLS on proxy hosts", () => {
   it("wraps client-cert directives in a marker block and strips cleanly", () => {
     const once = applyMtlsConfig("client_max_body_size 10m;", "on");
     expect(once).toContain("# cerulean-mtls");
-    expect(once).toContain("ssl_client_certificate /data/cerulean-client-ca.pem;");
+    expect(once).toContain(
+      "ssl_client_certificate /data/cerulean-client-ca.pem;",
+    );
     expect(once).toContain("ssl_verify_client on;");
     expect(once).toContain("client_max_body_size 10m;");
 
@@ -397,7 +402,10 @@ describe("device mTLS on proxy hosts", () => {
 
     expect(updated.advanced_config).toContain("ssl_verify_client on;");
     expect(updated.certificate_id).toBe(3);
-    const putBody = bodyOf("/api/nginx/proxy-hosts/11", "PUT") as Record<string, unknown>;
+    const putBody = bodyOf("/api/nginx/proxy-hosts/11", "PUT") as Record<
+      string,
+      unknown
+    >;
     expect(String(putBody?.advanced_config)).toContain(
       "ssl_client_certificate /data/cerulean-client-ca.pem;",
     );
@@ -406,7 +414,9 @@ describe("device mTLS on proxy hosts", () => {
 
   it("refuses to gate a host that has no SSL certificate yet", async () => {
     const host = makeHost({ id: 12, certificate_id: 0 });
-    await expect(npm.setHostMtls(host, "on")).rejects.toThrow(/no SSL certificate/);
+    await expect(npm.setHostMtls(host, "on")).rejects.toThrow(
+      /no SSL certificate/,
+    );
   });
 });
 
