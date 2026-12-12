@@ -5,6 +5,9 @@ import { runDiscovery } from "./services/discovery";
 import { auditDomain } from "./services/audit";
 import { vault } from "./services/vault";
 
+/** Renew inside this window; 30 days leaves room for a failed ACME attempt. */
+const RENEWAL_WINDOW_DAYS = Number(process.env.CERT_RENEWAL_DAYS ?? 30);
+
 async function syncCertToNpmQuietly(certId: number, domain: string): Promise<void> {
   try {
     const result = await npm.syncCertificateToNpm(certId);
@@ -31,8 +34,11 @@ export async function runIssueJob(certId: number): Promise<void> {
   }
 }
 
-export async function renewalSweep(days = 30): Promise<void> {
+export async function renewalSweep(days = RENEWAL_WINDOW_DAYS): Promise<void> {
   const expiring = db.listExpiringSoon(days);
+  if (expiring.length) {
+    console.log(`[renewal] ${expiring.length} certificate(s) due within ${days} day(s)`);
+  }
   for (const cert of expiring) {
     // PKI wildcards renew via PKI rotation, not ACME (offline-safe)
     if (cert.source === "pki") {

@@ -21,6 +21,7 @@
 #   AUTHENTIK_POSTGRES_USER   role to dump as              (authentik)
 #   AUTHENTIK_POSTGRES_DB     database to dump             (authentik)
 #   BACKUP_DIR                where dumps are written      (/root/cerulean-backup/authentik)
+#   STATUS_FILE               the scraped status file       (/var/lib/node_exporter/textfile/status.prom)
 #   BACKUP_RETENTION_DAYS     dumps older than this prune  (30)
 #   BACKUP_REQUIRE_REMOTE     fail when no off-host mirror (false)
 #   BACKUP_S3_ENDPOINT        optional rclone mirror endpoint
@@ -40,7 +41,11 @@ AUTHENTIK_POSTGRES_USER="${AUTHENTIK_POSTGRES_USER:-authentik}"
 AUTHENTIK_POSTGRES_DB="${AUTHENTIK_POSTGRES_DB:-authentik}"
 BACKUP_DIR="${BACKUP_DIR:-/root/cerulean-backup/authentik}"
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
-STATUS_FILE="${STATUS_FILE:-$BACKUP_DIR/status.prom}"
+# The status file is *not* beside the dumps any more: node-exporter mounts one directory
+# and scrapes it, and that directory left `/root` on 2026-11-14 (docs/root-paths.md,
+# docs/textfile-dir-move.md). The dumps stay where they were — they are evidence, not a
+# series — and `--quiet` failure paths still write here, which mkdir -p below covers.
+STATUS_FILE="${STATUS_FILE:-/var/lib/node_exporter/textfile/status.prom}"
 RCLONE="${RCLONE:-rclone}"
 
 DRY_RUN=false

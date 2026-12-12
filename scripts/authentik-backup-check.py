@@ -16,8 +16,10 @@ This is the other half: it reads the artefact, not the exit code. A dump is only
 Read-only. It never takes, moves or prunes a dump.
 
 Configuration (environment):
-  BACKUP_DIR             where dumps and status.prom live
-                         (default /root/cerulean-backup/authentik)
+  BACKUP_DIR             where the dumps live
+               (default /root/cerulean-backup/authentik)
+  STATUS_FILE            the status.prom node-exporter scrapes
+               (default /var/lib/node_exporter/textfile/status.prom)
   BACKUP_MAX_AGE_HOURS   a dump older than this is stale          (default 36)
   BACKUP_MIN_SIZE_BYTES  a dump smaller than this is truncated    (default 1 MiB)
 
@@ -43,6 +45,10 @@ DUMP_GLOB = "authentik-*.dump"
 STATUS_NAME = "status.prom"
 
 DEFAULT_BACKUP_DIR = "/root/cerulean-backup/authentik"
+
+# Not beside the dumps: node-exporter mounts and scrapes this directory, and it left
+# `/root` on 2026-11-14 (docs/root-paths.md, docs/textfile-dir-move.md).
+DEFAULT_STATUS_FILE = "/var/lib/node_exporter/textfile/status.prom"
 DEFAULT_MAX_AGE_HOURS = 36.0
 DEFAULT_MIN_SIZE_BYTES = 1024 * 1024
 
@@ -105,7 +111,7 @@ def evaluate(
 
     if status is None:
         problems.append(
-            f"no {STATUS_NAME} in {backup_dir} — the dump job has never run here, "
+            f"no {STATUS_NAME} at {status_path} — the dump job has never run here, "
             "or cannot write its status"
         )
     elif "last_status" not in status:
@@ -154,7 +160,12 @@ def main() -> int:
     parser.add_argument(
         "--backup-dir",
         default=os.environ.get("BACKUP_DIR", DEFAULT_BACKUP_DIR),
-        help="directory holding the dumps and status.prom",
+        help="directory holding the dumps",
+    )
+    parser.add_argument(
+        "--status-file",
+        default=os.environ.get("STATUS_FILE", DEFAULT_STATUS_FILE),
+        help="the status.prom node-exporter scrapes",
     )
     parser.add_argument(
         "--max-age-hours",
@@ -177,7 +188,7 @@ def main() -> int:
         print(f"authentik-backup-check: {backup_dir} does not exist", file=sys.stderr)
         return 2
 
-    status_path = os.path.join(backup_dir, STATUS_NAME)
+    status_path = args.status_file
     status: dict[str, float] | None
     try:
         with open(status_path, encoding="utf-8") as handle:

@@ -436,8 +436,19 @@ def main():
         ak.update(f"/core/applications/{app_slug}/", app_body)
         print(f"  ✓ updated application '{app_slug}'")
     else:
-        ak.create("/core/applications/", app_body)
-        print(f"  ✓ created application '{app_slug}'")
+        try:
+            ak.create("/core/applications/", app_body)
+            print(f"  ✓ created application '{app_slug}'")
+        except RuntimeError as error:
+            # A third Authentik behaviour, found while adding G0DM0D3: the list
+            # above can still omit an app this token's policies filter out, so a
+            # create that answers "already exists" means the app is real and
+            # unlisted. Read it by slug and update it, instead of failing a
+            # provision whose only remaining work was already done.
+            if "already exists" not in str(error):
+                raise
+            ak.update(f"/core/applications/{app_slug}/", app_body)
+            print(f"  ✓ updated application '{app_slug}' (absent from the filtered list)")
 
     # ── Platform-admin group ────────────────────────────────────────────
     # Tenant slugs are Authentik group names (Authentik dropped group slugs in

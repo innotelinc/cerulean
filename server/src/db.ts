@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config";
+import { expiryStamp, toIsoExpiry } from "./dates";
 
 export interface TenantRow {
   id: number;
@@ -185,6 +186,7 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+
 class Database {
   private db: DatabaseSync;
 
@@ -195,6 +197,26 @@ class Database {
     this.db = new DatabaseSync(path.join(config.dataDir, "cerulean.db"));
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.migrate();
+    this.normaliseCertificateExpiries();
+  }
+
+  /** Rewrite legacy RFC 1123 expiry strings so date comparisons work again. */
+  private normaliseCertificateExpiries(): void {
+    const rows = this.db
+      .prepare("SELECT id, expires_at FROM certificates WHERE expires_at IS NOT NULL")
+      .all() as unknown as Array<{ id: number; expires_at: string }>;
+    const update = this.db.prepare("UPDATE certificates SET expires_at = ? WHERE id = ?");
+    let changed = 0;
+    for (const row of rows) {
+      const iso = toIsoExpiry(row.expires_at);
+      if (iso && iso !== row.expires_at) {
+        update.run(iso, row.id);
+        changed += 1;
+      }
+    }
+    if (changed) {
+      console.log(`[db] normalised ${changed} certificate expiry date(s) to ISO`);
+    }
   }
 
   private migrate(): void {
@@ -729,18 +751,19 @@ class Database {
     expiresAt: string,
     source?: string,
   ): void {
+    const expiry = toIsoExpiry(expiresAt);
     if (source) {
       this.db
         .prepare(
           `UPDATE certificates SET certificate = ?, key = ?, expires_at = ?, issued_at = ?, status = 'issued', error = NULL, source=? WHERE id = ?`,
         )
-        .run(certificate, key, expiresAt, nowIso(), source, id);
+        .run(certificate, key, expiry, nowIso(), source, id);
     } else {
       this.db
         .prepare(
           `UPDATE certificates SET certificate = ?, key = ?, expires_at = ?, issued_at = ?, status = 'issued', error = NULL WHERE id = ?`,
         )
-        .run(certificate, key, expiresAt, nowIso(), id);
+        .run(certificate, key, expiry, nowIso(), id);
     }
   }
 
@@ -752,15 +775,27 @@ class Database {
     this.db.prepare("DELETE FROM certificates WHERE id = ?").run(id);
   }
 
+  /**
+   * Certificates due for renewal inside `days`, earliest first.
+   *
+   * The comparison happens in JS because legacy rows can still hold RFC 1123
+   * text, and because a row that failed a previous renewal (status 'error')
+   * must be retried — otherwise one failed attempt quietly disables automatic
+   * renewal for that name forever.
+   */
   listExpiringSoon(days: number): CertificateRow[] {
-    const cutoff = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
-    return this.db
+    const cutoff = Date.now() + days * 24 * 60 * 60 * 1000;
+    const rows = this.db
       .prepare(
         `SELECT * FROM certificates
-         WHERE auto_renew = 1 AND status = 'issued' AND expires_at IS NOT NULL AND expires_at < ?
-         ORDER BY expires_at ASC`,
+         WHERE auto_renew = 1 AND status IN ('issued', 'error') AND expires_at IS NOT NULL`,
       )
-      .all(cutoff) as unknown as CertificateRow[];
+      .all() as unknown as CertificateRow[];
+    return rows
+      .map((row) => ({ row, expires: expiryStamp(row.expires_at) }))
+      .filter((entry) => Number.isFinite(entry.expires) && entry.expires <= cutoff)
+      .sort((a, b) => a.expires - b.expires)
+      .map((entry) => entry.row);
   }
 
   // ── ACME accounts ──────────────────────────────────────────────────────

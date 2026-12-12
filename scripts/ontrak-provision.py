@@ -69,6 +69,26 @@ import urllib.request
 # the product *who*.
 HOSTS = [
     {
+        "name": "uc.genie",
+        "port": 8094,
+        "purpose": "G0DM0D3 — a metered front door to Genie (its own SSO proxy in front)",
+        # Server-sent events, like the console: no websocket upgrade, and the
+        # response must not be buffered by the edge.
+        "websocket": False,
+    },
+    {
+        # Engineer is an add-on to Genie, so it lives under the name of the product
+        # it is part of: `re.genie` rather than a second OnTrak subdomain. The host
+        # this replaces (`re.ontrak.innotel.us`) is retired, not renamed in place,
+        # because a name nobody asked for twice is a name that drifts.
+        "name": "re.genie",
+        # The portal, not the console: `re.genie` is Engineer's own front door now
+        # (subscription gate included), and the console stays where it was.
+        "port": 8095,
+        "purpose": "OnTrak Engineer — the reverse-engineering add-on, inside Genie's console",
+        "websocket": False,
+    },
+    {
         "name": "ontrak",
         "port": 3300,
         "purpose": "OnTrak Portal — one sign-in, then the products a role belongs in",
@@ -135,6 +155,9 @@ REDIRECT_URIS = [
     "https://tix.ontrak.innotel.us/api/sso/callback",      # the desk
     "https://sync.ontrak.innotel.us/api/auth/sso/callback",  # OnTrak Sync behind the edge
     "https://genie.ontrak.innotel.us/api/auth/callback",   # Genie, which signs in itself
+    # G0DM0D3 authenticates through an oauth2-proxy of its own, so its callback is
+    # the proxy's route rather than a product path.
+    "https://uc.genie.innotel.us/oauth2/callback",
 ]
 
 
