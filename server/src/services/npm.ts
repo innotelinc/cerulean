@@ -106,6 +106,12 @@ interface TokenResponse {
   expires: string;
 }
 
+interface AuthorizedResult {
+  res: Response;
+  /** Status that made the client drop the cached token and log in again. */
+  retriedAfterStatus?: number;
+}
+
 class NpmClient {
   private token: string | null = null;
   private tokenExpires = 0;
@@ -133,7 +139,7 @@ class NpmClient {
     });
     if (!res.ok) {
       throw new Error(
-        `NPM token request failed (HTTP ${res.status}). Check NPM_EMAIL/NPM_PASSWORD in .env.`,
+        `NPM login check failed (HTTP ${res.status}). Check NPM_EMAIL/NPM_PASSWORD in .env.`,
       );
     }
     const data = (await res.json()) as TokenResponse;
@@ -159,9 +165,10 @@ class NpmClient {
    * costs one request and clears the stale token.
    */
   private async authorized(
+    method: string,
     path: string,
     init: () => RequestInit,
-  ): Promise<Response> {
+  ): Promise<AuthorizedResult> {
     const send = async (): Promise<Response> => {
       const token = await this.getToken();
       const options = init();
@@ -171,10 +178,21 @@ class NpmClient {
     };
     let res = await send();
     if (res.status === 401 || res.status === 403) {
+      const retriedAfterStatus = res.status;
       this.dropToken();
+      try {
+        await this.getToken();
+      } catch (err) {
+        throw new Error(
+          `NPM login check failed after HTTP ${retriedAfterStatus} on ${method} ${path}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
       res = await send();
+      return { res, retriedAfterStatus };
     }
-    return res;
+    return { res };
   }
 
   private async request<T>(
@@ -182,18 +200,23 @@ class NpmClient {
     path: string,
     body?: unknown,
   ): Promise<T> {
-    const res = await this.authorized(path, () => ({
+    const { res, retriedAfterStatus } = await this.authorized(
       method,
-      headers: { "Content-Type": "application/json" },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    }));
-    return this.parseResponse<T>(res, method, path);
+      path,
+      () => ({
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      }),
+    );
+    return this.parseResponse<T>(res, method, path, retriedAfterStatus);
   }
 
   private async parseResponse<T>(
     res: Response,
     method: string,
     path: string,
+    retriedAfterStatus?: number,
   ): Promise<T> {
     const text = await res.text();
     let data: T = null as T;
@@ -209,8 +232,12 @@ class NpmClient {
       if (typeof data === "object" && data !== null && "error" in data) {
         message = (data as { error?: { message?: string } }).error?.message;
       }
+      const retryNote =
+        retriedAfterStatus !== undefined
+          ? ` after a fresh login (first attempt returned HTTP ${retriedAfterStatus})`
+          : "";
       throw new Error(
-        `NPM ${method} ${path} failed (HTTP ${res.status}): ${message || text}`,
+        `NPM check failed: ${method} ${path}${retryNote} (HTTP ${res.status}): ${message || text}`,
       );
     }
     return data;
@@ -229,7 +256,8 @@ class NpmClient {
     key: string,
   ): Promise<void> {
     // The form is built per attempt: a retry after a fresh login resends it.
-    const res = await this.authorized(
+    const { res, retriedAfterStatus } = await this.authorized(
+      "POST",
       `/nginx/certificates/${id}/upload`,
       () => {
         const form = new FormData();
@@ -238,7 +266,12 @@ class NpmClient {
         return { method: "POST", body: form };
       },
     );
-    await this.parseResponse<void>(res, "POST", `/nginx/certificates/${id}/upload`);
+    await this.parseResponse<void>(
+      res,
+      "POST",
+      `/nginx/certificates/${id}/upload`,
+      retriedAfterStatus,
+    );
   }
 
   /** Verify connectivity + credentials. */

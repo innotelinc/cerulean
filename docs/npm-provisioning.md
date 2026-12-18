@@ -52,7 +52,7 @@ The 403s in the log came from calls that carried no token, and from a token made
 
 `getToken()` keeps the token in memory for 20 hours and does not retry. When a call comes back 403, the client keeps the cached token, and every later call fails the same way. A restart of `cerulean` clears it and the next call logs in again. This hides the real fault: the operator reads `NPM GET /nginx/proxy-hosts failed (HTTP 403): Permission Denied` and cannot tell which of the three faults it was.
 
-Known gap, not fixed: `npm.ts` should drop the cached token and log in again on a 401 or 403, and it should say which check failed.
+Fixed on 2026-12-18: `npm.ts` drops the cached token and logs in again on a 401 or 403. A failed login reports `NPM login check failed ...` with the request it blocked. A request that still answers 401/403 with a fresh token reports `NPM check failed: METHOD PATH ...` and names both HTTP statuses.
 
 ## How to get a token
 

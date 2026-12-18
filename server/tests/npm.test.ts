@@ -63,6 +63,9 @@ let mockHosts: Record<string, unknown>[] = [];
 
 /** Force one route to answer 401/403 a set number of times (retry tests). */
 let failPlan: { path: string; status: number; times: number } | null = null;
+/** Force the next token logins to fail (login check tests). */
+let tokenFailuresLeft = 0;
+let tokenFailStatus = 403;
 let mockCerts: Record<string, unknown>[] = [];
 const requests: { method: string; path: string; body?: unknown }[] = [];
 
@@ -91,6 +94,13 @@ function installMockFetch() {
     requests.push({ method, path, body });
 
     if (path === "/api/tokens") {
+      if (tokenFailuresLeft > 0) {
+        tokenFailuresLeft -= 1;
+        return jsonResponse(
+          { error: { message: "Permission Denied" } },
+          tokenFailStatus,
+        );
+      }
       return jsonResponse({ token: "test-token", expires: "2099-01-01" });
     }
     if (failPlan && path === failPlan.path && failPlan.times > 0) {
@@ -450,6 +460,8 @@ describe("npm re-login on 401 and 403", () => {
     mockHosts = [];
     requests.length = 0;
     failPlan = null;
+    tokenFailuresLeft = 0;
+    tokenFailStatus = 403;
   });
 
   it("logs in again after a 403, then repeats the call once", async () => {
@@ -489,10 +501,29 @@ describe("npm re-login on 401 and 403", () => {
     requests.length = 0;
 
     failPlan = { path: "/api/nginx/proxy-hosts", status: 403, times: 99 };
-    await expect(npm.listProxyHosts()).rejects.toThrow(/HTTP 403/);
+    await expect(npm.listProxyHosts()).rejects.toThrow(
+      /NPM check failed: GET \/nginx\/proxy-hosts after a fresh login \(first attempt returned HTTP 403\) \(HTTP 403\)/,
+    );
 
     // One fresh login and exactly two attempts: the retry never loops.
     expect(callCount("/api/tokens", "POST")).toBe(1);
     expect(exactCount("/api/nginx/proxy-hosts", "GET")).toBe(2);
+  });
+
+  it("reports the login check when the fresh login fails", async () => {
+    installMockFetch();
+    mockHosts = [makeHost({ id: 9 })];
+    await npm.listProxyHosts();
+    requests.length = 0;
+
+    failPlan = { path: "/api/nginx/proxy-hosts", status: 403, times: 1 };
+    tokenFailuresLeft = 1;
+    await expect(npm.listProxyHosts()).rejects.toThrow(
+      /NPM login check failed after HTTP 403 on GET \/nginx\/proxy-hosts/,
+    );
+
+    // It does not send the request again with no valid token.
+    expect(callCount("/api/tokens", "POST")).toBe(1);
+    expect(exactCount("/api/nginx/proxy-hosts", "GET")).toBe(1);
   });
 });
